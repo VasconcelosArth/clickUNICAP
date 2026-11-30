@@ -1,5 +1,6 @@
 import { attachmentsHandlers } from '@/features/attachments/mocks/attachments.handlers';
 import { authHandlers } from '@/features/auth/mocks/auth.handlers';
+import { calendarHandlers } from '@/features/calendar/mocks/calendar.handlers';
 import { customFieldsHandlers } from '@/features/custom-fields/mocks/custom-fields.handlers';
 import { dependenciesHandlers } from '@/features/dependencies/mocks/dependencies.handlers';
 import { ganttHandlers } from '@/features/gantt/mocks/gantt.handlers';
@@ -18,6 +19,7 @@ export const handlers = [
   ...projectsHandlers,
   ...tasksHandlers,
   ...kanbanHandlers,
+  ...calendarHandlers,
   ...customFieldsHandlers,
   ...subtasksHandlers,
   ...commentsHandlers,

@@ -23,6 +23,7 @@ const AcceptInvitePage = lazy(() => workspaces().then((m) => ({ default: m.Accep
 const MembersPage = lazy(() => workspaces().then((m) => ({ default: m.MembersPage })));
 const BoardPage = lazy(() => import('@/features/kanban').then((m) => ({ default: m.BoardPage })));
 const GanttPage = lazy(() => import('@/features/gantt').then((m) => ({ default: m.GanttPage })));
+const CalendarPage = lazy(() => import('@/features/calendar').then((m) => ({ default: m.CalendarPage })));
 const TimeReportPage = lazy(() => import('@/features/time-tracking').then((m) => ({ default: m.TimeReportPage })));
 const TaskListRoute = lazy(() => import('./layouts/TaskListRoute').then((m) => ({ default: m.TaskListRoute })));
 const MyTasksRoute = lazy(() => import('./layouts/MyTasksRoute').then((m) => ({ default: m.MyTasksRoute })));
@@ -71,6 +72,7 @@ export function AppRoutes() {
                 <Route path="board" element={<BoardPage />} />
                 <Route path="list" element={<TaskListRoute />} />
                 <Route path="gantt" element={<GanttPage />} />
+                <Route path="calendar" element={<CalendarPage />} />
                 <Route path="hours" element={<TimeReportPage />} />
               </Route>
               <Route path="t/:taskId" element={<TaskDetailRoute />} />
