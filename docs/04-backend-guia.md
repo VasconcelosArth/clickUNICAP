@@ -370,10 +370,42 @@ Todas pedem o header `X-Workspace-Id`.
 
 Quem escrever em tarefas (ex.: a rota de mover da Pessoa 3) segue a mesma regra de projeto arquivado.
 Outros módulos usam `TasksService.findOne(workspaceId, taskId)`, que devolve `null` fora do workspace.
-Eventos já emitidos: `task.assigned` e `task.status_changed`. O módulo `notifications` ouve `task.assigned`.
+Eventos já emitidos: `task.assigned`, `task.status_changed`, `comment.mentioned` e, ao excluir, `task.deleting`/`task.deleted` (e
+`workspace.deleting`/`workspace.deleted` no módulo `workspaces`; ver [Exclusões em duas fases](#exclusões-em-duas-fases)).
+O módulo `notifications` ouve `task.assigned` e `comment.mentioned`; o `attachments` ouve as exclusões.
 `task.due_soon` está no catálogo, mas nada o emite ainda: depende de um agendador, a combinar com a Pessoa 5.
 Para o Swagger, use `@ZodBody(schema)` no body e `@ZodResponse(schema)` na resposta (`core/swagger/zod-body.ts`).
 Em testes e2e, use `createProject` e `createTask` de `test/utils/factories.ts`.
+
+### Rotas de subtarefas (já implementadas)
+
+Todas pedem o header `X-Workspace-Id`.
+
+| Rota | O que faz |
+|---|---|
+| `GET /api/tasks/:taskId/subtasks` | Lista em ordem de posição. Continua funcionando em projeto arquivado |
+| `POST /api/tasks/:taskId/subtasks` | Cria no fim da lista. Body `{ title }` |
+| `PATCH /api/subtasks/:id` | Edita `title` e/ou `isDone`. Body vazio devolve `422` |
+| `DELETE /api/subtasks/:id` | Remove (204) |
+
+Projeto arquivado é somente leitura: criar, editar e apagar devolvem `409 PROJECT_ARCHIVED`. Apagar a tarefa apaga as
+subtarefas (cascade). Tarefa ou subtarefa de outro workspace devolve `404`.
+
+### Rotas de comentários (já implementadas)
+
+Todas pedem o header `X-Workspace-Id`.
+
+| Rota | O que faz |
+|---|---|
+| `GET /api/tasks/:taskId/comments` | Lista os comentários da tarefa |
+| `POST /api/tasks/:taskId/comments` | Cria. Body `{ body }` |
+| `PATCH /api/comments/:id` | Só o autor (`403` para outros). Body `{ body }` |
+| `DELETE /api/comments/:id` | Só o autor (`403` para outros). 204 |
+
+Menção no formato `@[userId]`, gravada em `comment_mentions`. Só vale para membros do workspace; quem não é membro é
+ignorado. Cada pessoa mencionada gera o evento `comment.mentioned` (com `workspaceId` no payload), exceto o próprio autor.
+Na edição, só as menções novas geram evento. Projeto arquivado é somente leitura (`409 PROJECT_ARCHIVED`, checado antes da autoria). Tarefa ou comentário de outro
+workspace devolve `404`.
 
 ### Rotas de dependências (já implementadas)
 
@@ -390,6 +422,34 @@ A regra de ciclo é a função pura `wouldCreateCycle` (`modules/dependencies/ut
 transação que trava o projeto, para que duas pessoas não fechem um ciclo ao mesmo tempo. Excluir uma tarefa apaga as
 dependências dela (`on delete cascade`). As dependências não impedem concluir uma tarefa: o detalhe da tarefa avisa
 quando ela está bloqueada e o Gantt avisa quando as datas entram em conflito.
+
+### Rotas de campos personalizados (já implementadas)
+
+Módulo `custom-fields` (Pessoa 8). Todas as rotas exigem o header `X-Workspace-Id`.
+
+| Rota | Quem pode / O que faz |
+|---|---|
+| `GET /api/projects/:projectId/custom-fields` | Membros do workspace. Lista os campos do projeto, ordenados por posição |
+| `POST /api/projects/:projectId/custom-fields` | Administradores. Cria campo com nome, tipo, opções de dropdown e obrigatoriedade |
+| `PATCH /api/custom-fields/:fieldId` | Administradores. Atualiza nome, opções, obrigatoriedade ou posição |
+| `DELETE /api/custom-fields/:fieldId` | Administradores. Exclui o campo e seus valores associados |
+| `GET /api/projects/:projectId/custom-field-values` | Membros do workspace. Valores de todas as tarefas do projeto numa chamada, `{ taskId: { fieldId: value } }` (tarefa sem valor não aparece). Usado pelas colunas da Lista |
+| `GET /api/tasks/:taskId/custom-field-values` | Membros do workspace. Lista os valores personalizados da tarefa |
+| `PATCH /api/tasks/:taskId/custom-field-values` | Membros do workspace. Salva valores no body `{ values: { fieldId: value } }` |
+
+Tipos disponíveis: `text`, `number`, `date`, `dropdown` e `checkbox`. O dropdown exige opções cadastradas. Os valores são validados conforme o tipo e campos obrigatórios não aceitam valores vazios ou nulos. O tipo de um campo não pode ser alterado depois da criação.
+
+**Campo obrigatório: até onde vale.** A obrigatoriedade é conferida **só ao gravar valores** (`PATCH .../custom-field-values`),
+e só para os campos enviados no body: o frontend manda apenas os campos alterados. Criar uma tarefa
+(`POST /projects/:projectId/tasks`, módulo `tasks`) não exige os campos obrigatórios, e marcar `isRequired` num campo
+que já existe não revalida as tarefas antigas: elas continuam sem valor até alguém editar aquele campo.
+Checkbox obrigatório só aceita `true` ("precisa estar marcado", como um aceite); `false` e `null` dão `REQUIRED_FIELD`.
+
+O nome é único por projeto, sem diferenciar maiúsculas. A checagem e a gravação (criar e renomear) rodam numa transação
+que trava a linha do projeto (`SELECT ... FOR UPDATE`, igual a `dependencies`), para duas requisições simultâneas não
+criarem nomes repetidos. Não há constraint no banco para isso.
+
+Erros de domínio relevantes: `CUSTOM_FIELD_NAME_EXISTS` (409), `OPTION_IN_USE` (409), `PROJECT_ARCHIVED` (409), `REQUIRED_FIELD` (400) e `INVALID_FIELD_VALUE` (400). Projetos arquivados permitem leitura, mas não criação, edição, exclusão ou gravação de valores. Acesso a projeto, campo ou tarefa de outro workspace resulta em 404.
 
 ### Rotas de notificações (já implementadas)
 
@@ -408,6 +468,74 @@ As notificações nascem de eventos, no `NotificationsListener`: `task.assigned`
 mesmo, e uma falha no ouvinte vai para o log sem afetar a ação de quem emitiu o evento. O `payload` guarda o título da
 tarefa, o projeto e o nome de quem causou (`null` nos avisos automáticos), para a tela não precisar buscar a tarefa.
 `refId` aponta para a tarefa, ou para o comentário nas menções.
+
+### Rotas de controle de tempo (já implementadas)
+
+Módulo `time-tracking` (Pessoa 10). Todas pedem o header `X-Workspace-Id`. Tarefa ou lançamento de outro workspace
+responde 404, e projeto de outro workspace também.
+
+| Rota | O que faz |
+|---|---|
+| `GET /api/tasks/:taskId/time-entries` | `{ entries, totalMinutes }`: as entradas (mais recentes pelo início), com o nome de quem lançou. O total soma só as paradas |
+| `POST /api/tasks/:taskId/time-entries/start` | Inicia o timer do usuário na tarefa (201). Resposta `{ timer, stopped }`: se havia um timer ativo em outra tarefa deste workspace, ele é parado e vem em `stopped`. Na tarefa que já conta, devolve o mesmo timer. Timer ativo em outro workspace: `TIMER_RUNNING_ELSEWHERE` (409) |
+| `GET /api/time-entries/current` | `{ timer }`: o timer ativo do usuário neste workspace, com `taskTitle`, ou `null` |
+| `POST /api/time-entries/current/stop` | Para o timer ativo e grava os minutos (200). Sem timer: 404 |
+| `POST /api/tasks/:taskId/time-entries` | Lançamento manual `{ minutes, startedAt?, note? }` (201). Sem `startedAt`, termina agora. Terminar no futuro: `TIME_ENTRY_IN_FUTURE` (400) |
+| `PATCH /api/time-entries/:id` | Muda `minutes` e/ou `note`. Os minutos mantêm o fim e recalculam o início. Timer ativo: `TIMER_RUNNING` (409) |
+| `DELETE /api/time-entries/:id` | Exclui (204) |
+| `GET /api/projects/:projectId/time-report?from&to` | Relatório de horas: `{ from, to, totalMinutes, byMember, byTask }`, com o tempo já parado do projeto que começou em `[from, to)`. As listas vêm do maior para o menor. `from` e `to` em ISO, com no máximo 366 dias (senão 422). Qualquer membro vê, inclusive em projeto arquivado |
+
+Regras: cada usuário tem **1 timer ativo**, em qualquer workspace (índice único parcial em `time_entries`). Iniciar
+outro para o anterior na mesma transação, que trava o timer ativo. Dois inícios ao mesmo tempo terminam com 1 timer
+contando e o outro parado: quem perde a corrida tenta de novo uma vez, e se perder de novo recebe
+`TIMER_ALREADY_RUNNING` (409). Um timer de outro workspace **não** é parado daqui, porque isso mexeria em dados de outro
+workspace. A resposta só diz que ele existe, sem mostrar a tarefa. Os minutos são inteiros, arredondados para baixo
+(`utils/duration.ts`), e um lançamento manual vai de 1 min a 24 h. Editar e excluir: o autor ou um admin do workspace
+(senão 403). Projeto arquivado é somente leitura (`PROJECT_ARCHIVED`, 409), mas o timer ativo ainda pode ser parado,
+também pela troca automática. Excluir a tarefa apaga o tempo dela, inclusive o timer ativo. No relatório, o timer que
+ainda conta fica de fora, e cada entrada conta inteira no período em que começou (não é cortada no limite). A tela
+manda o período já convertido do fuso de quem usa (início do primeiro dia e início do dia seguinte ao último); por
+causa do horário de verão, o limite de 366 dias tem 1 hora de folga. O export CSV é gerado na tela a partir desta
+resposta, sem rota própria.
+
+### Rotas de anexos (já implementadas)
+
+Módulo `attachments` (Pessoa 7). Todas pedem o header `X-Workspace-Id`. Anexo ou tarefa de outro workspace responde
+404. Projeto arquivado é somente leitura: listar e baixar continuam, enviar e remover dão `409 PROJECT_ARCHIVED`.
+
+| Rota | O que faz |
+|---|---|
+| `POST /api/tasks/:taskId/attachments` | `multipart/form-data` com um arquivo no campo `file`. Devolve o anexo (201) |
+| `GET /api/tasks/:taskId/attachments` | Anexos da tarefa, do mais antigo ao mais novo |
+| `GET /api/attachments/:id` | Metadados: `id`, `taskId`, `fileName`, `mimeType`, `sizeBytes`, `uploadedBy`, `createdAt` |
+| `GET /api/attachments/:id/download` | O arquivo, sempre como download (`Content-Disposition: attachment`, `X-Content-Type-Options: nosniff`, CSP `sandbox`) |
+| `DELETE /api/attachments/:id` | Só quem enviou ou um admin do workspace (senão `403 FORBIDDEN`). 204 |
+
+Regras do upload, todas no backend (`modules/attachments/utils/attachment-rules.ts`):
+
+- Tamanho máximo em `MAX_UPLOAD_BYTES` (10 MB). O limite é aplicado enquanto o arquivo chega, sem ler o resto.
+- Só extensões da lista: `pdf`, `png`, `jpg`/`jpeg`, `gif`, `webp`, `txt`, `csv`, `docx`, `xlsx`, `pptx`. O MIME
+  informado precisa combinar com a extensão, e o conteúdo é conferido pela assinatura do arquivo (texto não pode ter
+  bytes nulos). O `mimeType` gravado é o do servidor, nunca o do cliente.
+- Erros (422): `FILE_REQUIRED`, `EMPTY_FILE`, `FILE_TOO_LARGE`, `FILE_TYPE_NOT_ALLOWED`, `FILE_CONTENT_MISMATCH`,
+  `INVALID_UPLOAD`.
+- O nome é limpo (sem pastas, caracteres de controle ou reservados, até 200 caracteres) e serve só para exibir. O
+  arquivo é gravado com uma chave `uuid` gerada pelo servidor (`storage_key`), que nunca sai da API.
+
+Os bytes ficam atrás da interface `AttachmentStorage` (`ATTACHMENT_STORAGE`). Hoje só existe o disco
+(`STORAGE_DRIVER=local`, pasta em `STORAGE_LOCAL_PATH`, relativa a `apps/api`); os testes usam
+`MemoryAttachmentStorage`. Se a gravação do arquivo falhar, nada vai para o banco; se o banco falhar, o arquivo é
+apagado. Ao remover, o registro sai primeiro e o arquivo depois (uma falha no disco só vai para o log).
+
+**Exclusão de tarefa ou workspace:** o banco apaga os registros dos anexos em cascata, e o `AttachmentsListener`
+apaga os arquivos: lê as `storage_key` no `task.deleting`/`workspace.deleting` (antes do delete) e remove os arquivos
+no `task.deleted`/`workspace.deleted` (depois do commit). Se a exclusão falhar, nada é apagado; uma falha no disco só
+vai para o log, sem afetar a exclusão. Projetos não são apagados (só arquivados), então não há evento de projeto.
+
+**Limpeza de órfãos:** `pnpm --filter api attachments:orphans [--older-than=60]` compila a API e apaga os arquivos da
+pasta que não têm registro e são mais antigos que o limite em minutos (padrão 60, para nunca tocar num envio em
+andamento). Serve para o que sobrou de antes desta regra, de uma queda da API no meio de uma operação ou de um envio
+que chegou entre a leitura das chaves e o delete. Roda contra o banco do `.env`.
 
 ### Rotas de workspaces (já implementadas)
 
@@ -461,10 +589,16 @@ export const DomainEvents = {
   TaskStatusChanged: 'task.status_changed',
   TaskDueSoon: 'task.due_soon',
   CommentMentioned: 'comment.mentioned',
+  TaskDeleting: 'task.deleting', // antes do delete (aguardado)
+  TaskDeleted: 'task.deleted', // depois do commit
+  WorkspaceDeleting: 'workspace.deleting',
+  WorkspaceDeleted: 'workspace.deleted',
 } as const;
 
 export interface TaskAssignedPayload { taskId: string; assigneeId: string; by: string; workspaceId: string }
 export interface CommentMentionedPayload { commentId: string; taskId: string; mentionedUserId: string; by: string }
+export interface TaskDeletedPayload { taskId: string; projectId: string; workspaceId: string }
+export interface WorkspaceDeletedPayload { workspaceId: string; by: string }
 ```
 
 ```ts
@@ -480,6 +614,21 @@ export class NotificationsListener {
   }
 }
 ```
+
+### Exclusões em duas fases
+
+O `on delete cascade` apaga os filhos junto, então quem guarda algo **fora do banco** (os arquivos dos anexos) precisa
+ler o que vai sumir antes e agir só depois do commit. Quem exclui emite dois eventos com o **mesmo objeto** de payload:
+
+```ts
+const payload: TaskDeletedPayload = { taskId, projectId: task.projectId, workspaceId };
+await this.events.emitAsync(DomainEvents.TaskDeleting, payload); // ouvintes só leem e se preparam
+await this.repo.delete(workspaceId, taskId);
+this.events.emit(DomainEvents.TaskDeleted, payload); // depois do commit
+```
+
+O ouvinte do `*.deleting` não usa `{ async: true }` (o `emitAsync` precisa esperá-lo) e nunca lança erro para quem
+emitiu. Se o delete falhar, o `*.deleted` não sai e nada é apagado. Exemplo: `modules/attachments/attachments.listener.ts`.
 
 **Quando usar evento e quando chamar o service exportado:**
 - Precisa da resposta ou de garantia de que deu certo antes de continuar? **Chame o service** (ex.: comentários precisam saber se a tarefa existe).

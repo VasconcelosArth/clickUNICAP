@@ -15,6 +15,7 @@ export const routes = {
   list: (workspaceId: string, projectId: string) => `/w/${workspaceId}/p/${projectId}/list`,
   gantt: (workspaceId: string, projectId: string) => `/w/${workspaceId}/p/${projectId}/gantt`,
   calendar: (workspaceId: string, projectId: string) => `/w/${workspaceId}/p/${projectId}/calendar`,
+  hours: (workspaceId: string, projectId: string) => `/w/${workspaceId}/p/${projectId}/hours`,
   task: (workspaceId: string, taskId: string) => `/w/${workspaceId}/t/${taskId}`,
   members: (workspaceId: string) => `/w/${workspaceId}/settings/members`,
 };
